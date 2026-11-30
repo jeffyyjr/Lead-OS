@@ -1,6 +1,7 @@
 import json
 import os
 import smtplib
+import ssl
 import urllib.parse
 import urllib.request
 from email.message import EmailMessage
@@ -19,7 +20,7 @@ def send_email(lead: Lead, message: str) -> dict[str, Any]:
     email.set_content(f"{message}\n\nReply STOP to stop receiving these messages.")
     try:
         with smtplib.SMTP("smtp.gmail.com", 587, timeout=15) as smtp:
-            smtp.starttls()
+            smtp.starttls(context=ssl.create_default_context())
             smtp.login(sender, os.getenv("GMAIL_APP_PASSWORD"))
             smtp.send_message(email)
         return {"ok": True, "mode": "gmail", "sent": True}
@@ -37,12 +38,12 @@ def send_customer_message(lead: Lead, message: str | None) -> dict[str, Any]:
         return send_email(lead, message)
     webhook = os.getenv("MESSAGING_WEBHOOK_URL")
     if not webhook:
-        return {"ok": True, "mode": "simulation", "sent": False, "message": message}
+        return {"ok": False, "mode": "simulation", "sent": False, "message": message}
     payload = json.dumps({"lead_id": lead.id, "phone": lead.phone, "email": lead.email, "message": message}).encode()
     req = urllib.request.Request(webhook, data=payload, headers={"Content-Type": "application/json"}, method="POST")
     try:
         with urllib.request.urlopen(req, timeout=15) as response:
-            return {"ok": 200 <= response.status < 300, "mode": "webhook", "sent": True, "status": response.status}
+            return {"ok": 200 <= response.status < 300, "mode": "webhook", "sent": 200 <= response.status < 300, "status": response.status}
     except Exception as exc:
         return {"ok": False, "mode": "webhook", "sent": False, "error": type(exc).__name__}
 
@@ -62,7 +63,7 @@ def update_crm(lead: Lead, event: str) -> dict[str, Any]:
     req = urllib.request.Request(webhook, data=payload, headers={"Content-Type": "application/json"}, method="POST")
     try:
         with urllib.request.urlopen(req, timeout=15) as response:
-            return {"ok": 200 <= response.status < 300, "mode": "webhook", "synced": True, "status": response.status}
+            return {"ok": 200 <= response.status < 300, "mode": "webhook", "synced": 200 <= response.status < 300, "status": response.status}
     except Exception as exc:
         return {"ok": False, "mode": "webhook", "synced": False, "error": type(exc).__name__}
 
