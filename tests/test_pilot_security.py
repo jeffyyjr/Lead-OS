@@ -38,3 +38,27 @@ def test_simulated_message_is_not_reported_as_delivered():
     assert result["mode"] == "simulation"
     assert result["sent"] is False
     assert result["ok"] is False
+
+
+def test_readiness_is_protected_and_reports_no_credentials():
+    with TestClient(app) as client:
+        assert client.get("/api/admin/readiness").status_code == 401
+        response = client.get("/api/admin/readiness", headers=ADMIN)
+        assert response.status_code == 200
+        data = response.json()
+        assert data["database"] == {"backend": "sqlite", "reachable": True}
+        assert data["messaging"] == {"email_configured": False, "webhook_configured": False, "delivery_verified": False}
+        assert data["ai_configured"] is False
+        assert data["scheduled_followup_worker_implemented"] is False
+
+
+def test_readiness_does_not_echo_secrets(monkeypatch):
+    monkeypatch.setenv("GMAIL_ADDRESS", "private@example.com")
+    monkeypatch.setenv("GMAIL_APP_PASSWORD", "private-password")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "private-ai-key")
+    with TestClient(app, headers=ADMIN) as client:
+        response = client.get("/api/admin/readiness")
+        assert response.status_code == 200
+        assert response.json()["messaging"]["email_configured"] is True
+        assert response.json()["ai_configured"] is True
+        assert "private" not in response.text
