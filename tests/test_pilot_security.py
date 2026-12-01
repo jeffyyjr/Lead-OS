@@ -62,3 +62,16 @@ def test_readiness_does_not_echo_secrets(monkeypatch):
         assert response.json()["messaging"]["email_configured"] is True
         assert response.json()["ai_configured"] is True
         assert "private" not in response.text
+
+
+def test_public_demo_is_fictional_and_does_not_create_records():
+    from app import store
+    with TestClient(app) as client:
+        response = client.get("/demo")
+        assert response.status_code == 200
+        assert "text/html" in response.headers["content-type"]
+        assert "No real emails, texts, bookings or customer records" in response.text
+        assert "test-admin-key" not in response.text
+        assert client.get("/api/admin/readiness").status_code == 401
+        with store._connect() as conn:
+            assert conn.execute("SELECT count(*) AS n FROM leads").fetchone()["n"] == 0
