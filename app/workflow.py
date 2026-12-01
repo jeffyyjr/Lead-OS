@@ -87,6 +87,12 @@ def apply_reply(lead: Lead, reply: LeadReply, tenant: TenantConfig) -> Lead:
         record(lead, "opt_out", source="reply")
         return save_lead(lead)
 
+    if lead.status in {LeadStatus.OPTED_OUT, LeadStatus.WON, LeadStatus.LOST, LeadStatus.BOOKED}:
+        return lead
+    if not lead.consent_to_contact:
+        return handoff_to_agent(lead, AgentRole.CONSENT, "no_contact_consent")
+    if any(keyword in text for keyword in tenant.emergency_keywords):
+        return handoff_to_agent(lead, AgentRole.SAFETY, "emergency_keyword")
     for postal in tenant.service_postal_codes:
         if postal in text:
             lead.postal_code = postal
@@ -115,7 +121,7 @@ def book_lead(lead: Lead, appointment_time: str, notes: str | None = None) -> Le
 
 
 def schedule_followups(lead: Lead, tenant: TenantConfig) -> list[dict]:
-    if lead.status in {LeadStatus.BOOKED, LeadStatus.OPTED_OUT, LeadStatus.WON, LeadStatus.LOST}:
+    if not lead.consent_to_contact or lead.status in {LeadStatus.BOOKED, LeadStatus.OPTED_OUT, LeadStatus.WON, LeadStatus.LOST}:
         return []
     lead.current_agent = AgentRole.FOLLOWUP
     jobs = [{"lead_id": lead.id, "after_days": day, "action": "agent_follow_up"} for day in tenant.follow_up_days]

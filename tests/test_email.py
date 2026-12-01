@@ -1,3 +1,5 @@
+import ssl
+
 from app import tools
 from app.models import Lead, LeadCreate
 
@@ -14,8 +16,10 @@ class FakeSMTP:
     def __exit__(self, *args):
         pass
 
-    def starttls(self):
-        pass
+    def starttls(self, *, context=None):
+        assert context is not None
+        assert context.check_hostname
+        assert context.verify_mode == ssl.CERT_REQUIRED
 
     def login(self, user, password):
         self.user = user

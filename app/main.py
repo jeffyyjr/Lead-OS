@@ -3,9 +3,12 @@ load_dotenv()
 
 import os
 import secrets
+from pathlib import Path
 
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi.responses import FileResponse
 
+from app import store
 from app.agents import run_agent
 from app.models import BookingRequest, Lead, LeadCreate, LeadReply, LeadStatus, TenantConfig
 from app.store import find_duplicate, get_lead, get_tenant, init_db, list_events, list_tenants, save_lead, save_tenant
@@ -28,8 +31,8 @@ def tenant_for(tenant_id: str) -> TenantConfig:
     return tenant
 
 
-def require_admin(x_admin_key: str | None) -> None:
-    """Tenant settings (like the booking link sent to customers) need ADMIN_API_KEY to change."""
+def require_admin(x_admin_key: str | None = Header(default=None)) -> None:
+    """Require the trusted pilot operator key for all customer-data operations."""
     expected = os.getenv("ADMIN_API_KEY")
     if not expected:
         raise HTTPException(status_code=503, detail="ADMIN_API_KEY is not configured")
@@ -62,12 +65,41 @@ def root():
     return {"service": "Lead-OS", "status": "running", "version": "0.4.0", "mode": "autonomous_agent_reasoning"}
 
 
+@app.get("/demo", include_in_schema=False)
+def public_demo():
+    return FileResponse(Path(__file__).with_name("demo.html"), media_type="text/html", headers={"X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer"})
+
+
 @app.get("/health")
 def health():
     return {"ok": True, "mode": "autonomous_agent_reasoning"}
 
 
-@app.post("/api/leads", response_model=Lead)
+@app.get("/api/admin/readiness", dependencies=[Depends(require_admin)])
+def deployment_readiness():
+    """Report configuration and database connectivity without returning secrets."""
+    try:
+        with store._connect() as conn:
+            conn.execute("SELECT 1").fetchone()
+        database_reachable = True
+    except Exception:
+        database_reachable = False
+    return {
+        "database": {
+            "backend": "postgres" if store.DATABASE_URL else "sqlite",
+            "reachable": database_reachable,
+        },
+        "messaging": {
+            "email_configured": bool(os.getenv("GMAIL_ADDRESS") and os.getenv("GMAIL_APP_PASSWORD")),
+            "webhook_configured": bool(os.getenv("MESSAGING_WEBHOOK_URL")),
+            "delivery_verified": False,
+        },
+        "ai_configured": bool(os.getenv("ANTHROPIC_API_KEY")),
+        "scheduled_followup_worker_implemented": False,
+    }
+
+
+@app.post("/api/leads", response_model=Lead, dependencies=[Depends(require_admin)])
 def create_lead(payload: LeadCreate):
     if not payload.phone and not payload.email:
         raise HTTPException(status_code=400, detail="phone or email is required")
@@ -80,13 +112,13 @@ def create_lead(payload: LeadCreate):
     lead = initial_route(lead, tenant)
     if lead.status == LeadStatus.QUALIFYING:
         lead = evaluate_qualification(lead, tenant)
-    if lead.status == LeadStatus.AGENT_HANDOFF:
+    if lead.current_agent and lead.status not in {LeadStatus.BOOKED, LeadStatus.WON, LeadStatus.LOST, LeadStatus.OPTED_OUT}:
         run_agent(lead, tenant)
         lead = get_lead(lead.id) or lead
     return lead
 
 
-@app.get("/api/leads/{lead_id}", response_model=Lead)
+@app.get("/api/leads/{lead_id}", response_model=Lead, dependencies=[Depends(require_admin)])
 def read_lead(lead_id: str):
     lead = get_lead(lead_id)
     if not lead:
@@ -94,7 +126,7 @@ def read_lead(lead_id: str):
     return lead
 
 
-@app.get("/api/leads/{lead_id}/events")
+@app.get("/api/leads/{lead_id}/events", dependencies=[Depends(require_admin)])
 def read_events(lead_id: str):
     lead = get_lead(lead_id)
     if not lead:
@@ -102,7 +134,7 @@ def read_events(lead_id: str):
     return list_events(lead_id)
 
 
-@app.get("/api/leads/{lead_id}/questions")
+@app.get("/api/leads/{lead_id}/questions", dependencies=[Depends(require_admin)])
 def qualification_questions(lead_id: str):
     lead = get_lead(lead_id)
     if not lead:
@@ -110,19 +142,19 @@ def qualification_questions(lead_id: str):
     return {"questions": required_questions(lead, tenant_for(lead.tenant_id))}
 
 
-@app.post("/api/leads/{lead_id}/reply", response_model=Lead)
+@app.post("/api/leads/{lead_id}/reply", response_model=Lead, dependencies=[Depends(require_admin)])
 def reply_to_lead(lead_id: str, payload: LeadReply):
     lead = get_lead(lead_id)
     if not lead:
         raise HTTPException(status_code=404, detail="lead not found")
     updated = apply_reply(lead, payload, tenant_for(lead.tenant_id))
-    if updated.status == LeadStatus.AGENT_HANDOFF:
+    if updated.current_agent and updated.status not in {LeadStatus.BOOKED, LeadStatus.WON, LeadStatus.LOST, LeadStatus.OPTED_OUT}:
         run_agent(updated, tenant_for(lead.tenant_id))
         updated = get_lead(updated.id) or updated
     return updated
 
 
-@app.post("/api/leads/{lead_id}/agent/run")
+@app.post("/api/leads/{lead_id}/agent/run", dependencies=[Depends(require_admin)])
 def execute_agent(lead_id: str):
     lead = get_lead(lead_id)
     if not lead:
@@ -131,7 +163,7 @@ def execute_agent(lead_id: str):
     return {"lead": get_lead(lead_id), "agent_result": result}
 
 
-@app.post("/api/leads/{lead_id}/agent/loop")
+@app.post("/api/leads/{lead_id}/agent/loop", dependencies=[Depends(require_admin)])
 def execute_agent_loop(lead_id: str, max_steps: int = 5):
     lead = get_lead(lead_id)
     if not lead:
@@ -153,7 +185,7 @@ def execute_agent_loop(lead_id: str, max_steps: int = 5):
     return {"lead": get_lead(lead_id), "steps": results}
 
 
-@app.post("/api/leads/{lead_id}/book", response_model=Lead)
+@app.post("/api/leads/{lead_id}/book", response_model=Lead, dependencies=[Depends(require_admin)])
 def book(lead_id: str, payload: BookingRequest):
     lead = get_lead(lead_id)
     if not lead:
@@ -161,7 +193,7 @@ def book(lead_id: str, payload: BookingRequest):
     return book_lead(lead, payload.appointment_time, payload.notes)
 
 
-@app.post("/api/leads/{lead_id}/followups")
+@app.post("/api/leads/{lead_id}/followups", dependencies=[Depends(require_admin)])
 def create_followups(lead_id: str):
     lead = get_lead(lead_id)
     if not lead:
@@ -169,7 +201,7 @@ def create_followups(lead_id: str):
     return {"jobs": schedule_followups(lead, tenant_for(lead.tenant_id))}
 
 
-@app.post("/api/leads/{lead_id}/opt-out", response_model=Lead)
+@app.post("/api/leads/{lead_id}/opt-out", response_model=Lead, dependencies=[Depends(require_admin)])
 def opt_out(lead_id: str):
     lead = get_lead(lead_id)
     if not lead:
@@ -181,7 +213,7 @@ def opt_out(lead_id: str):
     return save_lead(lead)
 
 
-@app.post("/api/demo/hvac", response_model=Lead)
+@app.post("/api/demo/hvac", response_model=Lead, dependencies=[Depends(require_admin)])
 def demo_hvac():
     payload = LeadCreate(tenant_id="demo-hvac", source="website", name="Demo Homeowner", phone="+15555550123", service_type="AC repair", postal_code="19054", urgency="today", property_type="residential", preferred_time="this afternoon", message="My AC stopped working and the house is getting hot.", consent_to_contact=True)
     existing = find_duplicate(payload.tenant_id, payload.phone, payload.email)

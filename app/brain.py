@@ -76,6 +76,6 @@ def reason_about_lead(lead: Lead, tenant: TenantConfig) -> dict[str, Any]:
             log.warning("Claude returned no decision (stop_reason=%s)", response.stop_reason)
             return _fallback(lead, tenant)
         return response.parsed_output.model_dump()
-    except (anthropic.APIError, ValueError) as exc:
+    except (anthropic.APIError, ValueError, TypeError, AttributeError) as exc:
         log.warning("Claude request failed: %s", type(exc).__name__)
         return _fallback(lead, tenant)

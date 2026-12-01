@@ -29,6 +29,8 @@ def _role(value):
 
 
 def run_agent(lead: Lead, tenant: TenantConfig) -> dict:
+    if lead.status in {LeadStatus.OPTED_OUT, LeadStatus.WON, LeadStatus.LOST}:
+        return {"action": "none", "reason": "terminal_status"}
     if not lead.current_agent:
         return {"action": "none", "reason": "no_agent_assigned"}
 
@@ -40,7 +42,7 @@ def run_agent(lead: Lead, tenant: TenantConfig) -> dict:
 
     if not lead.consent_to_contact:
         action, next_agent, message = "hold_no_contact", AgentRole.CONSENT, None
-    if role == AgentRole.SAFETY:
+    elif role == AgentRole.SAFETY:
         action, next_agent = "safety_message", None
 
     if action == "close_out_of_area":
