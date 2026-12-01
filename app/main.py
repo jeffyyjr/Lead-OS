@@ -3,8 +3,10 @@ load_dotenv()
 
 import os
 import secrets
+from pathlib import Path
 
 from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi.responses import FileResponse
 
 from app import store
 from app.agents import run_agent
@@ -61,6 +63,11 @@ def upsert_tenant(tenant_id: str, payload: TenantConfig, x_admin_key: str | None
 @app.get("/")
 def root():
     return {"service": "Lead-OS", "status": "running", "version": "0.4.0", "mode": "autonomous_agent_reasoning"}
+
+
+@app.get("/demo", include_in_schema=False)
+def public_demo():
+    return FileResponse(Path(__file__).with_name("demo.html"), media_type="text/html", headers={"X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer"})
 
 
 @app.get("/health")
