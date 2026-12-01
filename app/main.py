@@ -6,6 +6,7 @@ import secrets
 
 from fastapi import Depends, FastAPI, Header, HTTPException
 
+from app import store
 from app.agents import run_agent
 from app.models import BookingRequest, Lead, LeadCreate, LeadReply, LeadStatus, TenantConfig
 from app.store import find_duplicate, get_lead, get_tenant, init_db, list_events, list_tenants, save_lead, save_tenant
@@ -65,6 +66,30 @@ def root():
 @app.get("/health")
 def health():
     return {"ok": True, "mode": "autonomous_agent_reasoning"}
+
+
+@app.get("/api/admin/readiness", dependencies=[Depends(require_admin)])
+def deployment_readiness():
+    """Report configuration and database connectivity without returning secrets."""
+    try:
+        with store._connect() as conn:
+            conn.execute("SELECT 1").fetchone()
+        database_reachable = True
+    except Exception:
+        database_reachable = False
+    return {
+        "database": {
+            "backend": "postgres" if store.DATABASE_URL else "sqlite",
+            "reachable": database_reachable,
+        },
+        "messaging": {
+            "email_configured": bool(os.getenv("GMAIL_ADDRESS") and os.getenv("GMAIL_APP_PASSWORD")),
+            "webhook_configured": bool(os.getenv("MESSAGING_WEBHOOK_URL")),
+            "delivery_verified": False,
+        },
+        "ai_configured": bool(os.getenv("ANTHROPIC_API_KEY")),
+        "scheduled_followup_worker_implemented": False,
+    }
 
 
 @app.post("/api/leads", response_model=Lead, dependencies=[Depends(require_admin)])
